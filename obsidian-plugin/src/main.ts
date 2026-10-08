@@ -705,7 +705,9 @@ export default class WeChatBridgePlugin extends Plugin {
     // lookup resolveOrCreateTab uses, for exactly the same reason.
     const { tabManager } = await this.resolveViewAndTabManager(this.getClaudianPlugin(), this.data.conversationId, lang);
 
-    const commands = await tabManager.getSdkCommands(tab.id);
+    const commands = tabManager.getSdkCommands
+      ? await tabManager.getSdkCommands(tab.id)
+      : (await tabManager.commandDiscovery?.getProviderCatalogConfig(tab)?.discovery.load())?.items ?? [];
     if (commands.length === 0) return this.t('noClaudeCommands', lang);
 
     const lines: string[] = [this.t('claudeCommandsHeader', lang)];
@@ -1898,31 +1900,39 @@ export default class WeChatBridgePlugin extends Plugin {
    * tab exists specifically to be driven remotely from WeChat.
    */
   private installInteractiveHooks(tab: ClaudianTab): void {
-    const ic = tab.controllers.inputController as WeChatPatchedInputController | null;
+    // Claudian 2.3.16+ routes prompts through controllers.inlinePrompts; older
+    // builds through inputController.handle*. Same signatures either way.
+    const ip = tab.controllers.inlinePrompts;
+    const modern = typeof ip?.requestApproval === 'function';
+    const ic = (modern ? ip : tab.controllers.inputController) as WeChatPatchedInputController | null;
     if (!ic) return;
+    const askKey = modern ? 'askUserQuestion' : 'handleAskUserQuestion';
+    const approvalKey = modern ? 'requestApproval' : 'handleApprovalRequest';
 
     if (ic.__wechatPendingInteractive && ic.__wechatPendingInteractive !== this.pendingInteractive) {
       this.pendingInteractive = ic.__wechatPendingInteractive;
       const lang = this.getLangSafe();
-      this.pendingPushes.push(`${this.t('reconnectedPendingPrefix', lang)}\n${ic.__wechatPendingInteractive.promptText}`);
+      this.pendingPushes.push(`${this.t('reconnectedPendingPrefix', lang)}
+${ic.__wechatPendingInteractive.promptText}`);
     }
 
     // Capture the true native handlers exactly once, ever, the first time we
-    // ever see this inputController - i.e. before it's been patched by any
-    // instance. Must happen before the owner check below (which short-circuits
-    // on every call after the first patch), otherwise a post-reload re-patch
-    // would capture the *previous* instance's headless wrapper as "native".
-    if (!ic.__wechatOriginalHandleAskUserQuestion && ic.handleAskUserQuestion) {
-      ic.__wechatOriginalHandleAskUserQuestion = ic.handleAskUserQuestion.bind(ic);
-      ic.__wechatOriginalHandleApprovalRequest = ic.handleApprovalRequest?.bind(ic);
+    // ever see this object - i.e. before it's been patched by any instance.
+    // Must happen before the owner check below (which short-circuits on every
+    // call after the first patch), otherwise a post-reload re-patch would
+    // capture the *previous* instance's headless wrapper as "native".
+    if (!ic.__wechatOriginalHandleAskUserQuestion && ic[askKey]) {
+      ic.__wechatOriginalHandleAskUserQuestion = ic[askKey].bind(ic);
+      ic.__wechatOriginalHandleApprovalRequest = ic[approvalKey]?.bind(ic);
+      ic.__wechatDismiss = (modern ? ic.dismiss : ic.dismissProviderInteraction)?.bind(ic);
     }
 
     if (ic.__wechatBridgeOwner === this) return;
     ic.__wechatBridgeOwner = this;
-    ic.handleAskUserQuestion = async (interactionId: string, input: any, signal?: AbortSignal) =>
-      this.handleAskUserQuestionHeadless(tab, interactionId, input, signal);
-    ic.handleApprovalRequest = async (interactionId: string, toolName: string, input: any, description: string, opts: any, signal?: AbortSignal) =>
-      this.handleApprovalRequestHeadless(tab, interactionId, toolName, input, description, opts, signal);
+    ic[askKey] = async (interactionId: string, input: any, signal?: AbortSignal) =>
+      this.handleAskUserQuestionHeadless(tab, ic, interactionId, input, signal);
+    ic[approvalKey] = async (interactionId: string, toolName: string, input: any, description: string, opts: any, signal?: AbortSignal) =>
+      this.handleApprovalRequestHeadless(tab, ic, interactionId, toolName, input, description, opts, signal);
   }
 
   /**
@@ -1932,7 +1942,7 @@ export default class WeChatBridgePlugin extends Plugin {
    * /answer has collected an answer for every question - matching the result
    * shape OA's own submit path builds: `{[question.id ?? question.question]: value | value[]}`.
    */
-  private async handleAskUserQuestionHeadless(tab: ClaudianTab, interactionId: string, input: any, signal?: AbortSignal): Promise<Record<string, string | string[]> | null> {
+  private async handleAskUserQuestionHeadless(tab: ClaudianTab, ic: WeChatPatchedInputController, interactionId: string, input: any, signal?: AbortSignal): Promise<Record<string, string | string[]> | null> {
     const rawQuestions = Array.isArray(input?.questions) ? input.questions : [];
     const questions: ParsedQuestion[] = rawQuestions
       // Same filter as Claudian's own parseQuestions(): options, or a freeform-only `isOther` question.
@@ -1952,7 +1962,6 @@ export default class WeChatBridgePlugin extends Plugin {
         }),
       }));
 
-    const ic = tab.controllers.inputController as WeChatPatchedInputController;
     // Nothing we can render, or a secret (password/token) we must not route
     // through WeChat's servers: leave it to Claudian's own desktop widget.
     if (questions.length === 0 || rawQuestions.some((q: any) => q?.isSecret === true)) {
@@ -1974,7 +1983,7 @@ export default class WeChatBridgePlugin extends Plugin {
     const wechatPromise = new Promise<Record<string, string | string[]> | null>((resolve) => {
       pending = {
         kind: 'question', tabId: tab.id, questions, selections: new Map(), promptText, sourceIc: ic,
-        resolve: (value) => { settled = true; ic.dismissProviderInteraction?.(interactionId); resolve(value); },
+        resolve: (value) => { settled = true; ic.__wechatDismiss?.(interactionId); resolve(value); },
       };
       this.pendingInteractive = pending;
       ic.__wechatPendingInteractive = pending;
@@ -2004,6 +2013,7 @@ export default class WeChatBridgePlugin extends Plugin {
   /** Headless stand-in for Claudian's inline command/file/permission approval widget. */
   private async handleApprovalRequestHeadless(
     tab: ClaudianTab,
+    ic: WeChatPatchedInputController,
     interactionId: string,
     toolName: string,
     input: any,
@@ -2017,14 +2027,13 @@ export default class WeChatBridgePlugin extends Plugin {
       ? input.command
       : String(description || opts?.decisionReason || toolName);
     const promptText = this.t('approvalHeader', lang, title, desc);
-    const ic = tab.controllers.inputController as WeChatPatchedInputController;
     let pending: Extract<PendingInteractive, { kind: 'approval' }> | null = null;
     let settled = false;
 
     const wechatPromise = new Promise<ApprovalDecision>((resolve) => {
       pending = {
         kind: 'approval', tabId: tab.id, title, promptText, sourceIc: ic,
-        resolve: (value) => { settled = true; ic.dismissProviderInteraction?.(interactionId); resolve(value); },
+        resolve: (value) => { settled = true; ic.__wechatDismiss?.(interactionId); resolve(value); },
       };
       this.pendingInteractive = pending;
       ic.__wechatPendingInteractive = pending;
@@ -2294,7 +2303,9 @@ export default class WeChatBridgePlugin extends Plugin {
     const existing = (claudian.getAllViews?.() ?? [])[0] ?? this.findClaudianViewViaWorkspace();
     if (existing) return existing;
     try {
-      return (await claudian.ensureViewOpen?.()) ?? null;
+      if (claudian.ensureViewOpen) return (await claudian.ensureViewOpen()) ?? null;
+      await claudian.activateView?.();
+      return claudian.getView?.() ?? null;
     } catch {
       return null;
     }

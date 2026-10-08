@@ -28,7 +28,9 @@ interface ToggleConfig {
 interface UIConfig {
   getModelOptions(settings: Record<string, any>): ToolbarOption[];
   getReasoningOptions(model: string, settings: Record<string, any>): ToolbarOption[];
-  isAdaptiveReasoningModel(model: string, settings: Record<string, any>): boolean;
+  /** Claudian <= 2.3.10; 2.3.16 has a single effort path. */
+  isAdaptiveReasoningModel?(model: string, settings: Record<string, any>): boolean;
+  getDefaultReasoningValue?(model: string, settings: Record<string, any>): string | undefined;
   /** Claudian 2.3.10+: permission is a menu of N modes. */
   getPermissionModeOptions?(settings: Record<string, any>): ToolbarOption[] | null;
   /** Claudian <= 2.3.9: two-state toggle. */
@@ -45,7 +47,7 @@ export interface ToolbarCallbacks {
   onModelChange(value: string): Promise<void>;
   onModeChange(value: string): Promise<void>;
   onEffortLevelChange(value: string): Promise<void>;
-  onThinkingBudgetChange(value: string): Promise<void>;
+  onThinkingBudgetChange?(value: string): Promise<void>;
   onServiceTierChange(value: string): Promise<void>;
   onPermissionModeChange(value: string): Promise<void>;
 }
@@ -86,12 +88,13 @@ export function reasoningState(cb: ToolbarCallbacks): { options: ToolbarOption[]
   const settings = cb.getSettings();
   const ui = cb.getUIConfig();
   const options = ui.getReasoningOptions(settings.model, settings);
-  if (options.length === 0) return null;
-  return { options, current: settings.reasoning, adaptive: ui.isAdaptiveReasoningModel(settings.model, settings) };
+  // Same hide rule as Claudian's effort selector.
+  if (options.length === 0 || (options.length === 1 && options[0].value === ui.getDefaultReasoningValue?.(settings.model, settings))) return null;
+  return { options, current: settings.reasoning, adaptive: ui.isAdaptiveReasoningModel?.(settings.model, settings) ?? true };
 }
 
 export function setReasoning(cb: ToolbarCallbacks, value: string, adaptive: boolean): Promise<void> {
-  return adaptive ? cb.onEffortLevelChange(value) : cb.onThinkingBudgetChange(value);
+  return adaptive || !cb.onThinkingBudgetChange ? cb.onEffortLevelChange(value) : cb.onThinkingBudgetChange(value);
 }
 
 export function permissionOptions(cb: ToolbarCallbacks): { options: ToolbarOption[]; current: string } | null {

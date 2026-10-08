@@ -72,6 +72,14 @@ export interface ClaudianTab {
        * this bridge doesn't need to synthesize a reply for /esc itself. */
       cancelStreaming?(): void;
     } | null;
+    /** Claudian 2.3.16+: the inline question/approval widgets moved here from
+     * inputController (same signatures, renamed: askUserQuestion /
+     * requestApproval / dismiss). */
+    inlinePrompts?: {
+      askUserQuestion?(interactionId: string, input: any, signal?: AbortSignal): Promise<any>;
+      requestApproval?(interactionId: string, toolName: string, input: any, description: string, opts: any, signal?: AbortSignal): Promise<any>;
+      dismiss?(interactionId: string): void;
+    } | null;
   };
   state: {
     messages: ClaudianChatMessage[];
@@ -108,7 +116,12 @@ export interface ClaudianTabManager {
    * mutateSettings() before creating a new tab.
    */
   createTab(conversationId?: string, tabId?: string, options?: { activate?: boolean; lifecycleState?: string; draftModel?: string }): Promise<ClaudianTab>;
-  getSdkCommands(tabId?: string): Promise<ClaudianSlashCommand[]>;
+  /** Claudian <= 2.3.10. */
+  getSdkCommands?(tabId?: string): Promise<ClaudianSlashCommand[]>;
+  /** Claudian 2.3.16+: same list the "/" dropdown loads. */
+  commandDiscovery?: {
+    getProviderCatalogConfig(tab: ClaudianTab): { discovery: { load(): Promise<{ status: string; items?: ClaudianSlashCommand[] }> } } | null;
+  };
 }
 
 export interface ClaudianView {
@@ -147,6 +160,9 @@ export interface ClaudianPluginInstance {
    * command would recover it.
    */
   ensureViewOpen?(): Promise<ClaudianView | null>;
+  /** Claudian 2.3.16+ replacement for ensureViewOpen: open/focus the leaf, then getView(). */
+  activateView?(): Promise<void>;
+  getView?(): ClaudianView | null;
 }
 
 /** One question from an AskUserQuestion tool_use, normalized from the raw
@@ -170,7 +186,9 @@ export interface ParsedQuestion {
  * losing all contact with the resolve closure Claudian's own turn is still
  * awaiting.
  */
-export type WeChatPatchedInputController = NonNullable<ClaudianTab['controllers']['inputController']> & {
+export type WeChatPatchedInputController = Record<string, any> & {
+  /** Native "remove the inline widget" call, captured with the originals. */
+  __wechatDismiss?: (interactionId: string) => void;
   __wechatBridgeOwner?: unknown;
   __wechatPendingInteractive?: PendingInteractive;
   /**
