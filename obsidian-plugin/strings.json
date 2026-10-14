@@ -165,7 +165,8 @@
     "zh": "Claudian 请求权限:\n{0}\n{1}\n\n回复 /approve accept（仅本次）、/approve always（本次会话内始终允许）、/approve deny（拒绝）或 /approve cancel（取消本轮）。",
     "en": "Claudian is requesting approval:\n{0}\n{1}\n\nReply /approve accept (just once), /approve always (allow for this session), /approve deny, or /approve cancel."
   },
-  "approveUsage": { "zh": "用法: /approve accept|always|deny|cancel", "en": "Usage: /approve accept|always|deny|cancel" },
+  "approvalOptions": { "zh": "或回复 /approve 序号 选择下列选项（与桌面端一致）：", "en": "Or reply /approve <number> to pick one of these (same as the desktop):" },
+  "approveUsage": { "zh": "用法: /approve accept|always|deny|cancel，或 /approve 序号", "en": "Usage: /approve accept|always|deny|cancel, or /approve <number>" },
   "noPendingApproval": { "zh": "当前没有待处理的权限请求。", "en": "No approval request is currently pending." },
   "approvalResolved": {
     "zh": "已提交: {0}",

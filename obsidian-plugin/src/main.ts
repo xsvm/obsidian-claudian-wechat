@@ -1925,6 +1925,7 @@ ${ic.__wechatPendingInteractive.promptText}`);
       ic.__wechatOriginalHandleAskUserQuestion = ic[askKey].bind(ic);
       ic.__wechatOriginalHandleApprovalRequest = ic[approvalKey]?.bind(ic);
       ic.__wechatDismiss = (modern ? ic.dismiss : ic.dismissProviderInteraction)?.bind(ic);
+      ic.__wechatOriginalUpdateAsyncQuestion = ic.updateAsyncQuestion?.bind(ic);
     }
 
     if (ic.__wechatBridgeOwner === this) return;
@@ -1933,6 +1934,39 @@ ${ic.__wechatPendingInteractive.promptText}`);
       this.handleAskUserQuestionHeadless(tab, ic, interactionId, input, signal);
     ic[approvalKey] = async (interactionId: string, toolName: string, input: any, description: string, opts: any, signal?: AbortSignal) =>
       this.handleApprovalRequestHeadless(tab, ic, interactionId, toolName, input, description, opts, signal);
+    if (ic.__wechatOriginalUpdateAsyncQuestion) {
+      ic.updateAsyncQuestion = (tool: any) => {
+        ic.__wechatOriginalUpdateAsyncQuestion!(tool);
+        void this.relayAsyncQuestion(tab, ic, tool);
+      };
+    }
+  }
+
+  /**
+   * Async questions (`replyMode: "user-message"`, e.g. Codex request_user_input_async)
+   * skip askUserQuestion: Claudian shows its own panel and answers through
+   * asyncDelivery. Mirror that panel to WeChat and submit the same way its onSubmit does.
+   */
+  private async relayAsyncQuestion(tab: ClaudianTab, ic: WeChatPatchedInputController, tool: any): Promise<void> {
+    const key = `async-question:${tool?.id}`;
+    const entry = ic.pending?.get(key);
+    const aq = entry?.asyncQuestion;
+    if (!aq || aq.__wechatRelayed) return;
+    aq.__wechatRelayed = true;
+    const signal: AbortSignal = aq.abort.signal;
+    // The desktop panel stays live; when it is answered or expires, dismiss aborts this signal.
+    const shim = {
+      __wechatOriginalHandleAskUserQuestion: () => new Promise<null>((r) => signal.addEventListener('abort', () => r(null), { once: true })),
+    } as unknown as WeChatPatchedInputController;
+    const answers = await this.handleAskUserQuestionHeadless(tab, shim, key, tool.input, signal);
+    if (!answers || signal.aborted) return;
+    try {
+      await ic.asyncDelivery.answer(aq.tool, answers, signal);
+      if (!signal.aborted) aq.tool.resolvedAnswers = answers;
+    } catch (e) {
+      this.pendingPushes.push(String((e as Error)?.message ?? e));
+    }
+    ic.dismiss?.(key);
   }
 
   /**
@@ -2026,13 +2060,16 @@ ${ic.__wechatPendingInteractive.promptText}`);
     const desc = typeof input?.command === 'string'
       ? input.command
       : String(description || opts?.decisionReason || toolName);
-    const promptText = this.t('approvalHeader', lang, title, desc);
+    // Provider-specific choices (Codex/ACP etc.) - same list the desktop widget renders.
+    const options: { label: string; value: string; decision?: ApprovalDecision }[] = Array.isArray(opts?.decisionOptions) ? opts.decisionOptions : [];
+    const promptText = this.t('approvalHeader', lang, title, desc)
+      + (options.length ? `\n${this.t('approvalOptions', lang)}\n${options.map((o, i) => `  ${i + 1}. ${o.label}`).join('\n')}` : '');
     let pending: Extract<PendingInteractive, { kind: 'approval' }> | null = null;
     let settled = false;
 
     const wechatPromise = new Promise<ApprovalDecision>((resolve) => {
       pending = {
-        kind: 'approval', tabId: tab.id, title, promptText, sourceIc: ic,
+        kind: 'approval', tabId: tab.id, title, promptText, sourceIc: ic, options,
         resolve: (value) => { settled = true; ic.__wechatDismiss?.(interactionId); resolve(value); },
       };
       this.pendingInteractive = pending;
@@ -2271,7 +2308,15 @@ ${ic.__wechatPendingInteractive.promptText}`);
   private async handleApproveCommand(text: string, lang: Lang): Promise<string> {
     const pending = this.pendingInteractive;
     if (!pending || pending.kind !== 'approval') return this.t('noPendingApproval', lang);
-    const m = text.match(/^\/approve\s+(accept|always|deny|cancel)\b/i);
+    const n = text.match(/^\/approve\s+(\d+)\s*$/i);
+    const opt = n ? pending.options?.[Number(n[1]) - 1] : undefined;
+    if (opt) {
+      // Same mapping as Claudian's widget: a known decision, else the raw option.
+      pending.resolve(opt.decision ?? { type: 'select-option', value: opt.value });
+      this.clearPendingInteractive(pending);
+      return this.t('approvalResolved', lang, opt.label);
+    }
+    const m =text.match(/^\/approve\s+(accept|always|deny|cancel)\b/i);
     if (!m) return this.t('approveUsage', lang);
     const word = m[1].toLowerCase();
     const decision: ApprovalDecision = word === 'accept' ? 'allow' : word === 'always' ? 'allow-always' : word === 'deny' ? 'deny' : 'cancel';

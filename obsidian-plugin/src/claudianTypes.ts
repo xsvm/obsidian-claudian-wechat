@@ -189,6 +189,12 @@ export interface ParsedQuestion {
 export type WeChatPatchedInputController = Record<string, any> & {
   /** Native "remove the inline widget" call, captured with the originals. */
   __wechatDismiss?: (interactionId: string) => void;
+  /** Claudian 2.3.16+ async (user-message) question plumbing on inlinePrompts. */
+  __wechatOriginalUpdateAsyncQuestion?: (tool: any) => void;
+  updateAsyncQuestion?: (tool: any) => void;
+  pending?: Map<string, any>;
+  asyncDelivery?: any;
+  dismiss?: (id: string) => void;
   __wechatBridgeOwner?: unknown;
   __wechatPendingInteractive?: PendingInteractive;
   /**
@@ -214,7 +220,7 @@ export type WeChatPatchedInputController = Record<string, any> & {
 
 /** Decision values Claudian 2.3+'s approval pipeline expects back (its own
  * widget's Deny / Allow once / Always allow map to these). */
-export type ApprovalDecision = 'allow' | 'allow-always' | 'deny' | 'cancel';
+export type ApprovalDecision = 'allow' | 'allow-always' | 'deny' | 'cancel' | { type: 'select-option'; value: string };
 
 export type PendingInteractive =
   | {
@@ -241,6 +247,8 @@ export type PendingInteractive =
       title: string;
       resolve: (value: ApprovalDecision) => void;
       promptText: string;
+      /** Provider-supplied choices, answerable as `/approve N`. */
+      options?: { label: string; value: string; decision?: ApprovalDecision }[];
       sourceIc: WeChatPatchedInputController;
     };
 
