@@ -63,7 +63,7 @@ export function getToolbar(tab: ClaudianTab): ToolbarCallbacks | null {
 /** Re-renders the toolbar so the desktop shows what WeChat just changed (on*Change doesn't always do it itself). */
 export function refreshToolbar(tab: ClaudianTab): void {
   const ui = tab.ui as any;
-  for (const key of ['modelSelector', 'modeSelector', 'thinkingBudgetSelector', 'permissionToggle', 'serviceTierToggle']) {
+  for (const key of ['modelSelector', 'modeSelector', 'thinkingBudgetSelector', 'effortSelector', 'permissionToggle', 'serviceTierToggle']) {
     try { ui?.[key]?.updateDisplay?.(); } catch { /* cosmetic only */ }
   }
 }

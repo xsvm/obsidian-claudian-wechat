@@ -2,7 +2,7 @@
 
 [中文](README.zh-CN.md) | English
 
-![version](https://img.shields.io/badge/version-v1.0.12-blue)
+![version](https://img.shields.io/badge/version-v1.0.13-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/platform-desktop-lightgrey)
 ![Obsidian](https://img.shields.io/badge/Obsidian-plugin-7c3aed)
