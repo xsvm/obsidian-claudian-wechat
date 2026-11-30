@@ -4,11 +4,7 @@
 // user-facing reply text via the same `t()` lookup.
 export type Lang = 'zh' | 'en';
 
-// Every provider Claudian ships. `claude` has no `enabled` flag in its own
-// registration (ProviderRegistry: `isEnabled: () => true`) - it's always on;
-// the others are opt-in and expose `providerConfigs.<id>.enabled` in
-// Claudian's settings, matching each provider's own registration.ts.
-export const ALL_PROVIDER_IDS = ['claude', 'codex', 'opencode', 'pi', 'grok'] as const;
+export const ALL_PROVIDER_IDS = ['claude', 'codex', 'opencode', 'pi', 'grok', 'deepseek', 'antigravity'] as const;
 export type ProviderId = (typeof ALL_PROVIDER_IDS)[number];
 
 /** Inbound image payload as sent by relay.py's /message POST body. */

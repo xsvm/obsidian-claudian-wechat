@@ -42,6 +42,7 @@ import {
   ClaudianTabManager,
   ClaudianView,
   ClaudianPluginInstance,
+  ClaudianSessionInteractions,
   ParsedQuestion,
   ApprovalDecision,
   WeChatPatchedInputController,
@@ -171,6 +172,7 @@ export default class WeChatBridgePlugin extends Plugin {
    * (sendMessage returns without starting a turn) can't make every following
    * WeChat message spawn yet another blank tab. */
   private lastBlankTabId: string | null = null;
+  private observedInteractions = new WeakSet<ClaudianSessionInteractions>();
   /**
    * A single outstanding AskUserQuestion or approval request, surfaced via
    * pendingPushes and resolved by /answer or /approve. Adopted back from a
@@ -704,9 +706,10 @@ export default class WeChatBridgePlugin extends Plugin {
     // lookup resolveOrCreateTab uses, for exactly the same reason.
     const { tabManager } = await this.resolveViewAndTabManager(this.getClaudianPlugin(), this.data.conversationId, lang);
 
-    const commands = tabManager.getSdkCommands
+    const catalog = tab.providerCatalogResolver?.() ?? tabManager.commandDiscovery?.getProviderCatalogConfig(tab);
+    const commands: ClaudianSlashCommand[] = tabManager.getSdkCommands
       ? await tabManager.getSdkCommands(tab.id)
-      : (await tabManager.commandDiscovery?.getProviderCatalogConfig(tab)?.discovery.load())?.items ?? [];
+      : (await catalog?.discovery.load())?.items ?? [];
     if (commands.length === 0) return this.t('noClaudeCommands', lang);
 
     const lines: string[] = [this.t('claudeCommandsHeader', lang)];
@@ -735,6 +738,9 @@ export default class WeChatBridgePlugin extends Plugin {
     } catch {
       return null;
     }
+    if (tab.controllers.sideChatController?.destination === 'side') {
+      return this.t('toolbarSideChat', lang);
+    }
     const cb = getToolbar(tab);
     if (!cb) return null;
 
@@ -743,7 +749,8 @@ export default class WeChatBridgePlugin extends Plugin {
       header,
       ...options.map((o, i) => {
         const name = o.label && o.label !== o.value ? `${o.label} (${o.value})` : o.value;
-        return `${i + 1}. ${o.group ? `[${o.group}] ` : ''}${name}${o.value === currentValue ? ` ${current}` : ''}`;
+        const group = o.providerLabel ?? o.group;
+        return `${i + 1}. ${group ? `[${group}] ` : ''}${name}${o.value === currentValue ? ` ${current}` : ''}`;
       }),
       '',
       this.t('toolbarUsage', lang, `/${cmd}`),
@@ -774,8 +781,8 @@ export default class WeChatBridgePlugin extends Plugin {
       }
       case 'mode': {
         const mode = modeSelector(cb);
-        if (!mode) return this.t('toolbarNone', lang, cmd);
-        return arg ? apply(mode.options, (v) => cb.onModeChange(v)) : render(this.t('toolbarHeader', lang, cmd), mode.options, mode.value);
+        if (!mode || !cb.onModeChange) return this.t('toolbarNone', lang, cmd);
+        return arg ? apply(mode.options, cb.onModeChange.bind(cb)) : render(this.t('toolbarHeader', lang, cmd), mode.options, mode.value);
       }
       case 'fast': {
         const toggle = serviceTierToggle(cb);
@@ -837,7 +844,9 @@ export default class WeChatBridgePlugin extends Plugin {
       ? settings.model
       : undefined;
 
-    const saved = activeModel || settings.savedProviderModel?.[providerId];
+    const lastSelected = settings.lastSelectedChatModel;
+    const saved = (lastSelected?.providerId === providerId ? lastSelected.model : undefined)
+      || activeModel || settings.savedProviderModel?.[providerId];
     if (typeof saved === 'string' && saved) return saved;
 
     const discovered = settings.providerConfigs?.[providerId]?.discoveredModels;
@@ -855,32 +864,50 @@ export default class WeChatBridgePlugin extends Plugin {
       return this.t('providerUnknown', lang, name, enabled.join(', '));
     }
     const providerId = name as ProviderId;
+    const claudian = this.getClaudianPlugin();
+    if (claudian.views && claudian.providerHost) {
+      const tab = await this.getOrCreateWeChatTab(null, true, providerId);
+      if (tab.controllers.sideChatController?.destination === 'side') return this.t('toolbarSideChat', lang);
+      if (!await this.selectDraftProvider(tab, providerId, claudian.settings)) {
+        return this.t('providerNoModel', lang, providerId);
+      }
+    } else {
+      const settingsHost = claudian.providerHost ?? claudian;
+      if (!settingsHost.mutateSettings) return this.t('toolbarUnavailable', lang);
+      await settingsHost.mutateSettings((settings) => {
+        const targetModel = this.resolveDefaultModelForProvider(providerId, settings);
+        settings.settingsProvider = providerId;
+        if (targetModel) {
+          settings.lastSelectedChatModel = { providerId, model: targetModel };
+          settings.model = targetModel;
+          if (!settings.savedProviderModel || typeof settings.savedProviderModel !== 'object') {
+            settings.savedProviderModel = {};
+          }
+          settings.savedProviderModel[providerId] = targetModel;
+        }
+      });
+      this.lastBlankTabId = null;
+      for (const view of this.getClaudianViews(claudian)) {
+        view.refreshModelSelector?.();
+      }
+    }
     this.data.providerId = providerId;
-    // 绑定会话的供应商无法中途切换，切换供应商必须开启全新会话
     this.data.conversationId = null;
     await this.saveData(this.data);
-
-    // 关键修正：Claudian 2.x 的空白 Tab 模型与供应商解析器 Aut(settings) 优先读取
-    // settings.lastSelectedChatModel，而非 settings.settingsProvider。
-    // 若只改 settingsProvider，Claudian 新建空白 Tab 时依然会读取残留的 lastSelectedChatModel
-    // 导致新会话依然在旧供应商上初始化。因此必须在此同步更新 lastSelectedChatModel 与 model。
-    const claudian = this.getClaudianPlugin();
-    await claudian.mutateSettings((settings) => {
-      settings.settingsProvider = providerId;
-      const targetModel = this.resolveDefaultModelForProvider(providerId, settings);
-      if (targetModel) {
-        settings.lastSelectedChatModel = { providerId, model: targetModel };
-        settings.model = targetModel;
-        if (!settings.savedProviderModel || typeof settings.savedProviderModel !== 'object') {
-          settings.savedProviderModel = {};
-        }
-        settings.savedProviderModel[providerId] = targetModel;
-      }
-    });
-    for (const view of claudian.getAllViews?.() ?? []) {
-      view.refreshModelSelector?.();
-    }
     return this.t('providerSwitched', lang, name);
+  }
+
+  private async selectDraftProvider(tab: ClaudianTab, providerId: ProviderId, settings: Record<string, any>): Promise<boolean> {
+    const toolbar = getToolbar(tab);
+    if (!toolbar) return false;
+    const options = modelOptions(toolbar).filter((option) => option.providerId === providerId);
+    const preferred = this.resolveDefaultModelForProvider(providerId, settings);
+    const option = options.find(({ value }) => value === preferred) ?? options[0];
+    if (!option) return false;
+    if (tab.providerId !== providerId || toolbar.getSettings().model !== option.value) {
+      await toolbar.onModelChange(option.value);
+    }
+    return tab.providerId === providerId && toolbar.getSettings().model === option.value;
   }
 
   /** Returns the first argument that is a non-empty string, else undefined. */
@@ -932,6 +959,7 @@ export default class WeChatBridgePlugin extends Plugin {
 
     this.data.conversationId = id;
     await this.saveData(this.data);
+    this.installInteractiveHooks(tab);
 
     const title = this.titleFor(id, [meta]);
     return this.t('switchedTo', lang, title);
@@ -948,7 +976,8 @@ export default class WeChatBridgePlugin extends Plugin {
     // for any other provider, its last value lives in the savedProviderX map
     // instead (see applySettingsCommand for the same distinction on write).
     const isActiveInUi = this.isProviderActiveInUi(providerId, settings);
-    const model = isActiveInUi ? settings.model : settings.savedProviderModel?.[providerId];
+    const sessionModel = metas.find((meta) => meta.id === this.data.conversationId)?.selectedModel;
+    const model = sessionModel ?? (isActiveInUi ? settings.model : settings.savedProviderModel?.[providerId]);
     const effort = isActiveInUi ? settings.effortLevel : settings.savedProviderEffort?.[providerId];
     const permission = isActiveInUi ? settings.permissionMode : settings.savedProviderPermissionMode?.[providerId];
 
@@ -1286,6 +1315,9 @@ export default class WeChatBridgePlugin extends Plugin {
       tab = await this.getOrCreateWeChatTab(conversationIdAtQueueTime);
       if (!tab.controllers.inputController) throw new Error(this.t('tabNotReady', lang));
     }
+    if (tab.state.isStreaming || tab.controllers.inputController.queue?.message) {
+      return this.t('sendNotAccepted', lang);
+    }
 
     this.sendingViaBridgeTabIds.add(tab.id);
     try {
@@ -1308,16 +1340,14 @@ export default class WeChatBridgePlugin extends Plugin {
       // Reconstruct the same shape Claudian's own paste/drop handler builds
       // (id/name/mediaType/data/size/source) - inputController.sendMessage
       // doesn't care how an image got attached, only that it matches this shape.
-      const attachments: ClaudianImageAttachment[] | undefined = images && images.length > 0
-        ? images.map((image, i) => ({
+      const attachments: ClaudianImageAttachment[] = (images ?? []).map((image, i) => ({
             id: `wechat-${Date.now()}-${i}`,
             name: `wechat-image-${i}.${image.mediaType.split('/')[1] ?? 'jpg'}`,
             mediaType: image.mediaType,
             data: image.data,
             size: Math.ceil((image.data.length * 3) / 4),
             source: 'wechat' as const,
-          }))
-        : undefined;
+          }));
 
       const progressive = this.data.progressiveReply;
       let progressiveTimer: number | null = null;
@@ -1326,13 +1356,22 @@ export default class WeChatBridgePlugin extends Plugin {
         this.progressiveCursors.set(tab.id, { pushedMessageCount: 0, pushedBlocksInCurrent: 0, everPushed: false });
         progressiveTimer = window.setInterval(() => this.flushProgressive(tab, beforeCount, false), PROGRESSIVE_POLL_INTERVAL_MS);
       }
-      let notAccepted = false;
+      let notAccepted = true;
+      let queued = false;
       try {
-        await tab.controllers.inputController.sendMessage({ content: text, images: attachments });
+        await tab.controllers.inputController.sendMessage({
+          content: text,
+          images: attachments,
+          destination: 'main',
+          editorContextOverride: null,
+          browserContextOverride: null,
+          canvasContextOverride: null,
+          onQueued: () => { queued = true; },
+        });
         // Claudian 2.3+ sendMessage() returns silently without starting a turn
         // when the tab isn't accepting intents or has no usable model - no
         // user message gets added. Say so instead of a generic "no reply".
-        notAccepted = tab.state.messages.length === beforeCount;
+        notAccepted = queued || tab.state.messages.length === beforeCount;
       } finally {
         if (progressiveTimer !== null) window.clearInterval(progressiveTimer);
         if (progressive && !notAccepted) {
@@ -1378,9 +1417,9 @@ export default class WeChatBridgePlugin extends Plugin {
             ? `${dispatchSoFar.text}${ctxLineForFlush ? `\n\n${ctxLineForFlush}` : ''}`
             : (ctxLineForFlush ?? undefined);
           pushedAnything = this.flushProgressive(tab, beforeCount, true, suffixForFlush);
-          this.progressiveCursors.delete(tab.id);
         }
       }
+      if (queued) return this.t('sendQueued', lang);
       if (notAccepted) return this.t('sendNotAccepted', lang);
 
       // Switched away *during* the send: the freshly-relocated `tab` above
@@ -1461,6 +1500,7 @@ export default class WeChatBridgePlugin extends Plugin {
       return this.t('switchedAwayTag', lang, title, text, body);
     } finally {
       this.sendingViaBridgeTabIds.delete(tab.id);
+      this.progressiveCursors.delete(tab.id);
     }
   }
 
@@ -1757,10 +1797,12 @@ export default class WeChatBridgePlugin extends Plugin {
    * id-based lookup /goto uses to jump to a conversation, reused here so a
    * stale/mutated tab-object reference is never trusted on its own.
    */
-  private async getOrCreateWeChatTab(conversationId?: string | null, allowCreate = true): Promise<ClaudianTab> {
+  private async getOrCreateWeChatTab(
+    conversationId?: string | null, allowCreate = true, draftProvider?: ProviderId,
+  ): Promise<ClaudianTab> {
     const target = conversationId === undefined ? this.data.conversationId : conversationId;
     const previous = this.getTabMutex.catch(() => {});
-    const run = previous.then(() => this.resolveOrCreateTab(target, allowCreate));
+    const run = previous.then(() => this.resolveOrCreateTab(target, allowCreate, draftProvider));
     this.getTabMutex = run.catch(() => {});
     return run;
   }
@@ -1787,7 +1829,7 @@ export default class WeChatBridgePlugin extends Plugin {
     lang: Lang,
   ): Promise<{ view: ClaudianView; tabManager: ClaudianTabManager; existingTab: ClaudianTab | null }> {
     if (conversationId) {
-      const found = claudian.findConversationAcrossViews?.(conversationId);
+      const found = (claudian.views ?? claudian).findConversationAcrossViews?.(conversationId);
       const foundTabManager = found ? found.view.getTabManager?.() : null;
       if (found && foundTabManager) {
         const existingTab = foundTabManager.getTab?.(found.tabId) ?? null;
@@ -1814,7 +1856,9 @@ export default class WeChatBridgePlugin extends Plugin {
    * tab object. `conversationId === null` means "brand-new blank tab", not
    * "look one up".
    */
-  private async resolveOrCreateTab(conversationId: string | null, allowCreate = true): Promise<ClaudianTab> {
+  private async resolveOrCreateTab(
+    conversationId: string | null, allowCreate = true, draftProvider?: ProviderId,
+  ): Promise<ClaudianTab> {
     const claudian = this.getClaudianPlugin();
     const lang = this.getLangSafe();
     const { tabManager, existingTab } = await this.resolveViewAndTabManager(claudian, conversationId, lang);
@@ -1832,7 +1876,7 @@ export default class WeChatBridgePlugin extends Plugin {
     // getTab()/getAllTabs() skip. Creating another tab for the same
     // conversation would duplicate it; hydrate the existing one instead.
     if (conversationId) {
-      for (const view of claudian.getAllViews?.() ?? []) {
+      for (const view of this.getClaudianViews(claudian)) {
         const tm = view.getTabManager?.();
         const cold = tm?.getTabIdentities?.().find((t) => t.conversationId === conversationId);
         if (tm && cold && tm.switchToTab) {
@@ -1860,12 +1904,21 @@ export default class WeChatBridgePlugin extends Plugin {
         return reusable;
       }
       const settings = claudian.settings ?? {};
-      const targetProvider = this.data.providerId
+      const targetProvider = draftProvider ?? this.data.providerId
         ?? (settings.lastSelectedChatModel?.providerId as ProviderId | undefined)
         ?? (settings.settingsProvider as ProviderId | undefined)
         ?? 'claude';
       const targetModel = this.resolveDefaultModelForProvider(targetProvider, settings);
-      tab = await tabManager.createTab(undefined, undefined, targetModel ? { draftModel: targetModel, activate: false } : { activate: false });
+      tab = await tabManager.createTab(undefined, undefined, {
+        activate: false,
+        providerId: targetProvider,
+        ...(targetModel ? { draftModel: targetModel } : {}),
+      });
+      if (tab && !draftProvider && this.data.providerId && claudian.views && claudian.providerHost
+        && tab.providerId !== this.data.providerId
+        && !await this.selectDraftProvider(tab, this.data.providerId, settings)) {
+        throw new Error(this.t('providerNoModel', lang, this.data.providerId));
+      }
     }
     if (!tab) throw new Error(this.t('tabCreateFailed', this.getLangSafe()));
     if (!conversationId) this.lastBlankTabId = tab.id;
@@ -1904,7 +1957,17 @@ export default class WeChatBridgePlugin extends Plugin {
     // Claudian 2.3.16+ routes prompts through controllers.inlinePrompts; older
     // builds through inputController.handle*. Same signatures either way.
     const ip = tab.controllers.inlinePrompts;
-    const modern = typeof ip?.requestApproval === 'function';
+    if (ip && 'listPending' in ip && typeof ip.listPending === 'function'
+      && typeof ip.subscribe === 'function' && typeof ip.answer === 'function') {
+      if (this.observedInteractions.has(ip)) {
+        this.syncClaudianInteraction(tab, ip);
+      } else {
+        this.observedInteractions.add(ip);
+        this.register(ip.subscribe(() => this.syncClaudianInteraction(tab, ip)));
+      }
+      return;
+    }
+    const modern = ip && 'requestApproval' in ip && typeof ip.requestApproval === 'function';
     const ic = (modern ? ip : tab.controllers.inputController) as WeChatPatchedInputController | null;
     if (!ic) return;
     const askKey = modern ? 'askUserQuestion' : 'handleAskUserQuestion';
@@ -1941,6 +2004,65 @@ ${ic.__wechatPendingInteractive.promptText}`);
         void this.relayAsyncQuestion(tab, ic, tool);
       };
     }
+  }
+
+  private questionPrompt(questions: ParsedQuestion[], lang: Lang): string {
+    const lines: string[] = [this.t('askUserQuestionHeader', lang)];
+    questions.forEach((q, qi) => {
+      lines.push(`\n${questions.length > 1 ? `[${qi + 1}] ` : ''}${q.question}`);
+      q.options.forEach((o, oi) => lines.push(`  ${oi + 1}. ${o.label}`));
+    });
+    lines.push('\n' + this.t(questions.length > 1 ? 'askUserQuestionUsageMulti' : 'askUserQuestionUsageSingle', lang));
+    return lines.join('\n');
+  }
+
+  private syncClaudianInteraction(tab: ClaudianTab, controller: ClaudianSessionInteractions): void {
+    const requests = controller.listPending();
+    const current = this.pendingInteractive;
+    const lang = this.getLangSafe();
+    if (current?.native?.controller === controller) {
+      if (requests.some(({ interactionId }) => interactionId === current.native?.id)) return;
+      this.clearPendingInteractive(current);
+      if (!current.submitting) this.pendingPushes.push(this.t('answeredOnDesktop', lang));
+    }
+    if (this.pendingInteractive) return;
+    const isBound = tab.conversationId && tab.conversationId === this.data.conversationId;
+    if (!isBound && !this.sendingViaBridgeTabIds.has(tab.id)) return;
+
+    const request = requests.find(({ questions }) => questions.length > 0 && questions.every((q) => !q.isSecret));
+    if (!request) return;
+    const id = request.interactionId;
+    const native = { controller, id };
+    if (request.kind === 'question') {
+      const questions = request.questions.map((q) => ({
+        key: q.id ?? q.question, question: q.question, header: q.header,
+        options: q.options, multiSelect: q.multiSelect, allowCustom: q.isOther,
+      }));
+      this.pendingInteractive = {
+        kind: 'question', tabId: tab.id, native, questions, selections: new Map(),
+        promptText: this.questionPrompt(questions, lang),
+        resolve: (value) => value === null ? controller.dismiss(id) : controller.answer(id, value),
+      };
+    } else {
+      const question = request.questions[0];
+      const title = request.toolName || question.question;
+      const options = question.options;
+      const description = request.description || request.decisionReason || question.question;
+      const choices = options.map((option, i) => `  ${i + 1}. ${option.label}`).join('\n');
+      this.pendingInteractive = {
+        kind: 'approval', tabId: tab.id, native, title, options,
+        promptText: `${this.t('approvalHeader', lang, title, description)}\n${this.t('approvalOptions', lang)}\n${choices}`,
+        resolve: (decision) => {
+          if (decision === 'cancel') return controller.dismiss(id);
+          const option = typeof decision === 'string'
+            ? options.find((entry) => entry.decision === decision)
+            : options.find((entry) => entry.value === decision.value);
+          if (!option) throw new Error(this.t('approvalOptionUnavailable', lang));
+          return controller.answer(id, { [question.id ?? question.question]: option.value });
+        },
+      };
+    }
+    this.pendingPushes.push(this.pendingInteractive.promptText);
   }
 
   /**
@@ -2004,13 +2126,7 @@ ${ic.__wechatPendingInteractive.promptText}`);
     }
 
     const lang = this.getLangSafe();
-    const lines: string[] = [this.t('askUserQuestionHeader', lang)];
-    questions.forEach((q, qi) => {
-      lines.push(`\n${questions.length > 1 ? `[${qi + 1}] ` : ''}${q.question}`);
-      q.options.forEach((o, oi) => lines.push(`  ${oi + 1}. ${o.label}`));
-    });
-    lines.push('\n' + this.t(questions.length > 1 ? 'askUserQuestionUsageMulti' : 'askUserQuestionUsageSingle', lang));
-    const promptText = lines.join('\n');
+    const promptText = this.questionPrompt(questions, lang);
 
     let pending: Extract<PendingInteractive, { kind: 'question' }> | null = null;
     let settled = false;
@@ -2141,10 +2257,13 @@ ${ic.__wechatPendingInteractive.promptText}`);
     const q = pending.questions[qIndex];
     if (!q) return this.t('outOfRange', lang, pending.questions.length);
 
-    const set = pending.selections.get(qIndex) ?? new Set<string>();
+    const set = new Set(pending.selections.get(qIndex));
     const parts = selectionText.split(',').map((s) => s.trim()).filter(Boolean);
     const allNumeric = parts.length > 0 && parts.every((p) => /^\d+$/.test(p));
-    if (allNumeric) {
+    if (allNumeric && q.options.length) {
+      if ((!q.multiSelect && parts.length > 1) || parts.some((p) => !q.options[Number(p) - 1])) {
+        return this.t('answerOptionUnavailable', lang);
+      }
       if (!q.multiSelect) set.clear();
       for (const p of parts) {
         const opt = q.options[Number(p) - 1];
@@ -2153,9 +2272,11 @@ ${ic.__wechatPendingInteractive.promptText}`);
     } else {
       // Freeform text answer (e.g. for an "other" option Claude offered, or
       // just typing the option's label instead of its number).
-      const matched = q.options.find((o) => o.label.toLowerCase() === selectionText.trim().toLowerCase());
+      const selection = selectionText.trim();
+      const matched = q.options.find((o) => o.value === selection || o.label.toLowerCase() === selection.toLowerCase());
+      if (!matched && q.allowCustom === false) return this.t('answerOptionUnavailable', lang);
       set.clear();
-      set.add(matched ? matched.value : selectionText.trim());
+      set.add(matched ? matched.value : selection);
     }
     pending.selections.set(qIndex, set);
     return null;
@@ -2171,18 +2292,28 @@ ${ic.__wechatPendingInteractive.promptText}`);
    */
   private clearPendingInteractive(pending: PendingInteractive): void {
     if (this.pendingInteractive === pending) this.pendingInteractive = null;
-    if (pending.sourceIc.__wechatPendingInteractive === pending) pending.sourceIc.__wechatPendingInteractive = undefined;
+    if (pending.sourceIc?.__wechatPendingInteractive === pending) pending.sourceIc.__wechatPendingInteractive = undefined;
+  }
+
+  private async submitInteractive(pending: PendingInteractive, submit: () => void | Promise<void>): Promise<void> {
+    pending.submitting = true;
+    try {
+      await submit();
+      this.clearPendingInteractive(pending);
+    } finally {
+      pending.submitting = false;
+    }
   }
 
   /** Handles `/answer ...`, resolving whatever handleAskUserQuestionHeadless() is currently waiting on. */
   private async handleAnswerCommand(text: string, lang: Lang): Promise<string> {
     const pending = this.pendingInteractive;
     if (!pending || pending.kind !== 'question') return this.t('noPendingQuestion', lang);
+    if (pending.submitting) return this.t('interactionSubmitting', lang);
 
     const rest = text.replace(/^\/answer\s*/i, '').trim();
     if (/^cancel$/i.test(rest)) {
-      pending.resolve(null);
-      this.clearPendingInteractive(pending);
+      await this.submitInteractive(pending, () => pending.resolve(null));
       return this.t('questionCancelled', lang);
     }
     if (!rest) return this.t('answerUsage', lang);
@@ -2202,14 +2333,13 @@ ${ic.__wechatPendingInteractive.promptText}`);
     }
 
     if (pending.selections.size >= pending.questions.length) {
-      const result: Record<string, string | string[]> = {};
+      const result: Record<string, string | string[]> = Object.create(null);
       pending.questions.forEach((qq, i) => {
         const sel = pending.selections.get(i);
         if (!sel || sel.size === 0) return;
         result[qq.key] = qq.multiSelect ? Array.from(sel) : Array.from(sel)[0];
       });
-      pending.resolve(result);
-      this.clearPendingInteractive(pending);
+      await this.submitInteractive(pending, () => pending.resolve(result));
       return this.t('questionAnswered', lang);
     }
     return this.t('questionPartial', lang, pending.selections.size, pending.questions.length);
@@ -2234,8 +2364,10 @@ ${ic.__wechatPendingInteractive.promptText}`);
     let interrupted = false;
     for (const tabId of this.sendingViaBridgeTabIds) {
       const tab = allTabs.find((t) => t.id === tabId);
-      if (tab?.state.isStreaming && tab.controllers.inputController?.cancelStreaming) {
-        tab.controllers.inputController.cancelStreaming();
+      const controller = tab?.controllers.inputController;
+      const interrupt = controller?.interruptForSessionMessage ?? controller?.cancelStreaming;
+      if (tab?.state.isStreaming && controller && interrupt) {
+        interrupt.call(controller);
         interrupted = true;
       }
     }
@@ -2255,7 +2387,7 @@ ${ic.__wechatPendingInteractive.promptText}`);
    */
   private async getAllTabsAcrossPanes(lang: Lang): Promise<ClaudianTab[]> {
     const claudian = this.getClaudianPlugin();
-    const views = claudian.getAllViews?.() ?? [];
+    const views = this.getClaudianViews(claudian);
     if (views.length > 0) {
       const tabManagers = views.map((v) => v.getTabManager?.()).filter((tm): tm is ClaudianTabManager => !!tm);
       if (tabManagers.length === 0) throw new Error(this.t('noTabManager', lang));
@@ -2309,32 +2441,35 @@ ${ic.__wechatPendingInteractive.promptText}`);
   private async handleApproveCommand(text: string, lang: Lang): Promise<string> {
     const pending = this.pendingInteractive;
     if (!pending || pending.kind !== 'approval') return this.t('noPendingApproval', lang);
+    if (pending.submitting) return this.t('interactionSubmitting', lang);
     const n = text.match(/^\/approve\s+(\d+)\s*$/i);
     const opt = n ? pending.options?.[Number(n[1]) - 1] : undefined;
     if (opt) {
       // Same mapping as Claudian's widget: a known decision, else the raw option.
-      pending.resolve(opt.decision ?? { type: 'select-option', value: opt.value });
-      this.clearPendingInteractive(pending);
+      const decision = !pending.native && opt.decision ? opt.decision : { type: 'select-option' as const, value: opt.value };
+      await this.submitInteractive(pending, () => pending.resolve(decision));
       return this.t('approvalResolved', lang, opt.label);
     }
-    const m =text.match(/^\/approve\s+(accept|always|deny|cancel)\b/i);
+    const m = text.match(/^\/approve\s+(accept|always|deny|cancel)\s*$/i);
     if (!m) return this.t('approveUsage', lang);
     const word = m[1].toLowerCase();
     const decision: ApprovalDecision = word === 'accept' ? 'allow' : word === 'always' ? 'allow-always' : word === 'deny' ? 'deny' : 'cancel';
-    pending.resolve(decision);
-    this.clearPendingInteractive(pending);
+    if (pending.native && decision !== 'cancel' && !pending.options?.some((option) => option.decision === decision)) {
+      return this.t('approvalOptionUnavailable', lang);
+    }
+    await this.submitInteractive(pending, () => pending.resolve(decision));
     return this.t('approvalResolved', lang, decision);
   }
 
-  private findClaudianViewViaWorkspace(): ClaudianView | null {
-    const leaves = this.app.workspace.getLeavesOfType(VIEW_TYPE_CLAUDIAN);
-    return (leaves[0]?.view as unknown as ClaudianView) ?? null;
+  private getClaudianViews(claudian: ClaudianPluginInstance): ClaudianView[] {
+    return (claudian.views ?? claudian).getAllViews?.()
+      ?? this.app.workspace.getLeavesOfType(VIEW_TYPE_CLAUDIAN).map(({ view }) => view as unknown as ClaudianView);
   }
 
   /**
    * The one place that's allowed to *open* Claudian's panel rather than just
    * looking for an already-open one - every other view lookup in this file
-   * (findClaudianViewViaWorkspace, getAllViews()[0], ...) only sees leaves
+   * (getClaudianViews, getView) only sees leaves
    * already attached to the workspace, so if the user closed the Claudian
    * panel entirely (not just switched to another tab), those all come back
    * null and every WeChat command used to fail with "no view open" even
@@ -2346,12 +2481,13 @@ ${ic.__wechatPendingInteractive.promptText}`);
    * cost when nothing usable is already open.
    */
   private async ensureClaudianView(claudian: ClaudianPluginInstance): Promise<ClaudianView | null> {
-    const existing = (claudian.getAllViews?.() ?? [])[0] ?? this.findClaudianViewViaWorkspace();
+    const views = claudian.views ?? claudian;
+    const existing = this.getClaudianViews(claudian).find((view) => view.getTabManager?.());
     if (existing) return existing;
     try {
       if (claudian.ensureViewOpen) return (await claudian.ensureViewOpen()) ?? null;
-      await claudian.activateView?.();
-      return claudian.getView?.() ?? null;
+      await views.activateView?.();
+      return views.getView?.() ?? null;
     } catch {
       return null;
     }

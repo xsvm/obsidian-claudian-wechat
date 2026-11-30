@@ -15,6 +15,8 @@ export interface ToolbarOption {
   description?: string;
   /** Provider display name - present on a blank tab, whose model list spans every enabled provider. */
   group?: string;
+  providerId?: string;
+  providerLabel?: string;
 }
 
 interface ToggleConfig {
@@ -45,7 +47,7 @@ export interface ToolbarCallbacks {
   getCapabilities?(): { reasoningControl?: string };
   getEnvironmentVariables?(): unknown;
   onModelChange(value: string): Promise<void>;
-  onModeChange(value: string): Promise<void>;
+  onModeChange?(value: string): Promise<void>;
   onEffortLevelChange(value: string): Promise<void>;
   onThinkingBudgetChange?(value: string): Promise<void>;
   onServiceTierChange(value: string): Promise<void>;

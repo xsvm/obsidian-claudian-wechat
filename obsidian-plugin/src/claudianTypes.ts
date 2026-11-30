@@ -32,6 +32,32 @@ export interface ClaudianSlashCommand {
   argumentHint?: string;
 }
 
+interface CommandCatalog {
+  discovery: { load(): Promise<{ status: string; items?: ClaudianSlashCommand[] }> };
+}
+
+export interface ClaudianSessionInteractions {
+  subscribe(listener: () => void): () => void;
+  listPending(): {
+    interactionId: string;
+    kind: 'question' | 'approval';
+    toolName?: string;
+    description?: string;
+    decisionReason?: string;
+    questions: {
+      id?: string;
+      header: string;
+      question: string;
+      options: { label: string; value: string; decision?: ApprovalDecision }[];
+      multiSelect: boolean;
+      isOther: boolean;
+      isSecret: boolean;
+    }[];
+  }[];
+  answer(interactionId: string, answers: Record<string, string | string[]>): Promise<void>;
+  dismiss(interactionId: string): void;
+}
+
 /** Shape Claudian's own paste/drop image-attachment code builds (ImageContextManager.addImageFromFile) -
  * `sendMessage`'s `images` option is a plain array of these, verified against the same call site
  * (`this.sendMessage({content, images, turnRequestOverride})`) that the queued-message replay path uses. */
@@ -47,10 +73,21 @@ export interface ClaudianImageAttachment {
 export interface ClaudianTab {
   id: string;
   conversationId: string | null;
+  providerId?: string | null;
   lifecycleState: string;
+  providerCatalogResolver?(): CommandCatalog | null;
   controllers: {
     inputController: {
-      sendMessage(opts: { content: string; images?: ClaudianImageAttachment[] }): Promise<void>;
+      sendMessage(opts: {
+        content: string;
+        images: ClaudianImageAttachment[];
+        destination: 'main';
+        editorContextOverride: null;
+        browserContextOverride: null;
+        canvasContextOverride: null;
+        onQueued?: () => void;
+      }): Promise<void>;
+      queue?: { readonly message: unknown };
       /** Renders Claudian's inline "AskUserQuestion" widget and resolves with the
        * user's picks. This bridge replaces it per-tab (see installInteractiveHooks)
        * so a question can be answered from WeChat via /answer instead of only from
@@ -71,15 +108,17 @@ export interface ClaudianTab {
        * whatever text had already streamed in, same as clicking Stop does -
        * this bridge doesn't need to synthesize a reply for /esc itself. */
       cancelStreaming?(): void;
+      interruptForSessionMessage?(): void;
     } | null;
+    sideChatController?: { destination: 'main' | 'side' };
     /** Claudian 2.3.16+: the inline question/approval widgets moved here from
      * inputController (same signatures, renamed: askUserQuestion /
      * requestApproval / dismiss). */
-    inlinePrompts?: {
+    inlinePrompts?: ({
       askUserQuestion?(interactionId: string, input: any, signal?: AbortSignal): Promise<any>;
       requestApproval?(interactionId: string, toolName: string, input: any, description: string, opts: any, signal?: AbortSignal): Promise<any>;
       dismiss?(interactionId: string): void;
-    } | null;
+    } | ClaudianSessionInteractions) | null;
   };
   state: {
     messages: ClaudianChatMessage[];
@@ -115,12 +154,12 @@ export interface ClaudianTabManager {
    * here) - see switchProvider in main.ts, which sets it via
    * mutateSettings() before creating a new tab.
    */
-  createTab(conversationId?: string, tabId?: string, options?: { activate?: boolean; lifecycleState?: string; draftModel?: string }): Promise<ClaudianTab | null>;
+  createTab(conversationId?: string, tabId?: string, options?: { activate?: boolean; lifecycleState?: string; draftModel?: string; providerId?: string }): Promise<ClaudianTab | null>;
   /** Claudian <= 2.3.10. */
   getSdkCommands?(tabId?: string): Promise<ClaudianSlashCommand[]>;
   /** Claudian 2.3.16+: same list the "/" dropdown loads. */
   commandDiscovery?: {
-    getProviderCatalogConfig(tab: ClaudianTab): { discovery: { load(): Promise<{ status: string; items?: ClaudianSlashCommand[] }> } } | null;
+    getProviderCatalogConfig(tab: ClaudianTab): CommandCatalog | null;
   };
 }
 
@@ -129,10 +168,7 @@ export interface ClaudianView {
   refreshModelSelector?(): void;
 }
 
-export interface ClaudianPluginInstance {
-  settings: Record<string, any>;
-  mutateSettings(mutation: (settings: Record<string, any>) => void): Promise<void>;
-  storage?: { sessions: ClaudianSessionMetadataReader };
+interface ClaudianViews {
   getAllViews?(): ClaudianView[];
   /**
    * Added in Claudian's dual-pane release (2.1.0+): `getAllViews()` can now
@@ -166,6 +202,14 @@ export interface ClaudianPluginInstance {
   getView?(): ClaudianView | null;
 }
 
+export interface ClaudianPluginInstance extends ClaudianViews {
+  settings: Record<string, any>;
+  mutateSettings?(mutation: (settings: Record<string, any>) => void): Promise<void>;
+  providerHost?: { mutateSettings: NonNullable<ClaudianPluginInstance['mutateSettings']> };
+  storage?: { sessions: ClaudianSessionMetadataReader };
+  views?: ClaudianViews;
+}
+
 /** One question from an AskUserQuestion tool_use, normalized from the raw
  * `{question, id?, header?, options, multiSelect?}` shape (reverse-engineered
  * from Claudian's OA inline-question widget's own parseQuestions()). */
@@ -175,6 +219,7 @@ export interface ParsedQuestion {
   question: string;
   header: string;
   multiSelect: boolean;
+  allowCustom?: boolean;
   options: { label: string; value: string }[];
 }
 
@@ -223,14 +268,14 @@ export type WeChatPatchedInputController = Record<string, any> & {
  * widget's Deny / Allow once / Always allow map to these). */
 export type ApprovalDecision = 'allow' | 'allow-always' | 'deny' | 'cancel' | { type: 'select-option'; value: string };
 
-export type PendingInteractive =
+export type PendingInteractive = (
   | {
       kind: 'question';
       tabId: string;
       questions: ParsedQuestion[];
       /** question index -> set of selected option *values* (or a single freeform string for isOther-style answers). */
       selections: Map<number, Set<string>>;
-      resolve: (value: Record<string, string | string[]> | null) => void;
+      resolve: (value: Record<string, string | string[]> | null) => void | Promise<void>;
       /** The exact text already pushed to WeChat for this question - see the
        * `__wechatPendingInteractive` adoption path in installInteractiveHooks
        * for why this needs to be re-sendable after a plugin reload. */
@@ -240,18 +285,22 @@ export type PendingInteractive =
        * reloaded) - stashed here so the resolving code can clear the
        * matching `__wechatPendingInteractive` marker off of it once this
        * request is actually settled. */
-      sourceIc: WeChatPatchedInputController;
+      sourceIc?: WeChatPatchedInputController;
     }
   | {
       kind: 'approval';
       tabId: string;
       title: string;
-      resolve: (value: ApprovalDecision) => void;
+      resolve: (value: ApprovalDecision) => void | Promise<void>;
       promptText: string;
       /** Provider-supplied choices, answerable as `/approve N`. */
       options?: { label: string; value: string; decision?: ApprovalDecision }[];
-      sourceIc: WeChatPatchedInputController;
-    };
+      sourceIc?: WeChatPatchedInputController;
+    }
+) & {
+  native?: { controller: ClaudianSessionInteractions; id: string };
+  submitting?: boolean;
+};
 
 export interface ConversationMeta {
   id: string;
@@ -264,6 +313,7 @@ export interface ConversationMeta {
   lastActivityAt?: number;
   createdAt?: number;
   providerId?: string;
+  selectedModel?: string;
   usage?: { contextTokens?: number; contextWindow?: number };
 }
 

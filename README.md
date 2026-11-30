@@ -66,7 +66,7 @@ Claude Code / Configured Provider
 ## Requirements
 
 - Desktop Obsidian (`isDesktopOnly`, Windows / macOS / Linux).
-- [Claudian](https://github.com/YishenTu/claudian) **2.3+** plugin installed, enabled, and configured with a working provider.
+- [Claudian](https://github.com/YishenTu/claudian) **2.3+** plugin installed, enabled, and configured with a working provider. Use Obsidian **1.13.0+** for Claudian 2.3.49.
 - WeChat account with official ClawBot access.
 - Python 3.11+ available on system `PATH`.
 - Node.js & npm (only required if building from source).

@@ -13,6 +13,7 @@
   },
   "noTabManager": { "zh": "Claudian 的 tab manager 不可用。", "en": "Claudian tab manager not available." },
   "sendNotAccepted": { "zh": "Claudian 没有接受这条消息(标签页正忙或当前 Provider 没有可用模型)。请稍后重试,或用 /provider /model 检查设置。", "en": "Claudian did not accept this message (tab busy, or no available model for the current provider). Retry shortly, or check /provider and /model."},
+  "sendQueued": { "zh": "Claudian 已将这条消息排队。处理完后可发送 /hist 查看结果。", "en": "Claudian queued this message. Use /hist to check the result after it runs." },
   "tabCreateFailed": {
     "zh": "Claudian 没能打开会话标签页。请重试。",
     "en": "Claudian could not open the conversation tab. Try again."
@@ -110,6 +111,7 @@
     "zh": "已切换到供应商: {0}。下一条消息将在这个供应商上开始一个全新的对话。",
     "en": "Switched to provider: {0}. The next message will start a brand-new conversation on it."
   },
+  "providerNoModel": { "zh": "供应商 {0} 没有可用的模型。请在 Claudian 设置中检查。", "en": "No model is available for provider {0}. Check the Claudian settings." },
   "conversationSwitchedDuringSend": {
     "zh": "电脑端在处理这条消息的过程中切换了对话，自动核实后仍未能确定结果（可能没处理完，也可能这个对话已经不在任何窗口里了）。必要时重新发送。",
     "en": "The desktop app switched conversations while this message was still being processed, and an automatic check afterward still couldn't confirm the outcome (it may not have finished, or that conversation is no longer open in any pane). Resend if needed."
@@ -131,6 +133,7 @@
   "toolbarUsage": { "zh": "用 {0} <编号或名称> 切换。", "en": "Use {0} <number or name> to switch." },
   "toolbarNone": { "zh": "当前供应商/模型没有 {0} 这个选项（桌面端也不显示）。", "en": "The current provider/model has no {0} control (hidden on the desktop too)." },
   "toolbarUnavailable": { "zh": "这个版本的 Claudian 不支持从微信调整该项，需要 Claudian 2.3 及以上。", "en": "This Claudian version doesn't support changing that from WeChat; Claudian 2.3+ is required." },
+  "toolbarSideChat": { "zh": "桌面端正在使用侧聊。请先切回主会话，再从微信调整设置。", "en": "A side chat is selected on the desktop. Switch back to the main conversation before changing its settings from WeChat." },
   "optionInvalid": { "zh": "\"{0}\" 不是有效选项。发送 {1} 查看可选项。", "en": "\"{0}\" is not a valid option. Send {1} to see the options." },
   "settingApplied": { "zh": "已设置 {0} → {1}", "en": "Set {0} → {1}" },
   "reconnectedPendingPrefix": {
@@ -141,6 +144,9 @@
     "zh": "（上一条问题/请求已经在 Claudian 桌面端回答，这里不用再回复了）",
     "en": "(The previous question/request was already answered on the Claudian desktop app - no need to reply here)"
   },
+  "interactionSubmitting": { "zh": "正在提交上一条回复，请稍等。", "en": "The previous reply is being submitted. Give it a moment." },
+  "answerOptionUnavailable": { "zh": "请选用问题里列出的选项。", "en": "Choose one of the options shown in the question." },
+  "approvalOptionUnavailable": { "zh": "这个审批操作不可用。请回复 /approve 加选项序号。", "en": "That approval action is unavailable. Reply with /approve and an option number." },
   "askUserQuestionHeader": {
     "zh": "Claudian 有问题想问你：",
     "en": "Claudian is asking you something:"
