@@ -13,9 +13,9 @@
   },
   "noTabManager": { "zh": "Claudian 的 tab manager 不可用。", "en": "Claudian tab manager not available." },
   "sendNotAccepted": { "zh": "Claudian 没有接受这条消息(标签页正忙或当前 Provider 没有可用模型)。请稍后重试,或用 /provider /model 检查设置。", "en": "Claudian did not accept this message (tab busy, or no available model for the current provider). Retry shortly, or check /provider and /model."},
-  "tabLimitReached": {
-    "zh": "Claudian 标签页已达上限(10个),无法为桥接创建新标签页。请在桌面端关闭一个标签页后重试。",
-    "en": "Claudian has hit its hard tab limit (10) and could not create a tab for the bridge. Close a tab in the desktop UI and try again."
+  "tabCreateFailed": {
+    "zh": "Claudian 没能打开会话标签页。请重试。",
+    "en": "Claudian could not open the conversation tab. Try again."
   },
   "pluginNotEnabled": {
     "zh": "Claudian 插件（\"{0}\"）未启用。",
@@ -31,6 +31,10 @@
   "switchNeedsListFirst": {
     "zh": "请先发送 /ls 查看会话列表，再用 /goto 序号 切换。",
     "en": "Send /ls first to see the conversation list, then use /goto <number>."
+  },
+  "conversationUnavailable": {
+    "zh": "此会话已无法在当前设备打开。请发送 /ls 刷新会话列表。",
+    "en": "This conversation is no longer available on this device. Send /ls to refresh the list."
   },
   "switchedTo": { "zh": "已切换到: {0}", "en": "Switched to: {0}" },
   "newConversationStarted": {

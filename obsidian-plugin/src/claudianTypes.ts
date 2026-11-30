@@ -115,7 +115,7 @@ export interface ClaudianTabManager {
    * here) - see switchProvider in main.ts, which sets it via
    * mutateSettings() before creating a new tab.
    */
-  createTab(conversationId?: string, tabId?: string, options?: { activate?: boolean; lifecycleState?: string; draftModel?: string }): Promise<ClaudianTab>;
+  createTab(conversationId?: string, tabId?: string, options?: { activate?: boolean; lifecycleState?: string; draftModel?: string }): Promise<ClaudianTab | null>;
   /** Claudian <= 2.3.10. */
   getSdkCommands?(tabId?: string): Promise<ClaudianSlashCommand[]>;
   /** Claudian 2.3.16+: same list the "/" dropdown loads. */
@@ -132,6 +132,7 @@ export interface ClaudianView {
 export interface ClaudianPluginInstance {
   settings: Record<string, any>;
   mutateSettings(mutation: (settings: Record<string, any>) => void): Promise<void>;
+  storage?: { sessions: ClaudianSessionMetadataReader };
   getAllViews?(): ClaudianView[];
   /**
    * Added in Claudian's dual-pane release (2.1.0+): `getAllViews()` can now
@@ -264,6 +265,11 @@ export interface ConversationMeta {
   createdAt?: number;
   providerId?: string;
   usage?: { contextTokens?: number; contextWindow?: number };
+}
+
+export interface ClaudianSessionMetadataReader {
+  listMetadata(): Promise<ConversationMeta[]>;
+  loadMetadata(id: string): Promise<ConversationMeta | null>;
 }
 
 export function conversationSortKey(m: ConversationMeta): number {

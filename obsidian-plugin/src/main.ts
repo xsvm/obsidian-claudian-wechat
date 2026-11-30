@@ -200,8 +200,7 @@ export default class WeChatBridgePlugin extends Plugin {
   private lastReferencedFiles: { display: string; absolutePath: string }[] = [];
   /** Loaded once in onload() from strings.json - see loadStrings(). */
   private strings: StringsData | null = null;
-  /** Owns reading/caching conversation meta.json files - see ConversationMetaStore. */
-  private metaStore = new ConversationMetaStore(this.app);
+  private metaStore = new ConversationMetaStore(() => this.getClaudianPlugin().storage?.sessions);
   /** Owns /schedule end to end - see ScheduleManager. Deps are thin closures over this plugin's own state/helpers. */
   private scheduleManager = new ScheduleManager({
     getScheduledSends: () => this.data.scheduledSends,
@@ -925,14 +924,16 @@ export default class WeChatBridgePlugin extends Plugin {
     const id = ids[index - 1];
     if (!id) return this.t('outOfRange', lang, ids.length);
 
+    const meta = await this.metaStore.load(id);
+    if (!meta) return this.t('conversationUnavailable', lang);
+
+    const tab = await this.getOrCreateWeChatTab(id);
+    if (tab.conversationId !== id) return this.t('conversationUnavailable', lang);
+
     this.data.conversationId = id;
     await this.saveData(this.data);
 
-    // Eagerly resolve/open the tab now so the switch fails fast if something's wrong,
-    // instead of silently failing on the next chat message.
-    const tab = await this.getOrCreateWeChatTab();
-    const metas = await this.metaStore.readAll();
-    const title = this.titleFor(tab.conversationId, metas);
+    const title = this.titleFor(id, [meta]);
     return this.t('switchedTo', lang, title);
   }
 
@@ -1849,7 +1850,7 @@ export default class WeChatBridgePlugin extends Plugin {
     // 针对空白 Tab：Claudian 2.x 的 createTab() 接受 { draftModel: string } 选项。
     // 显式传入目标 Provider 的 draftModel，能够直接指定新 Tab 的 Provider 与 Model，
     // 双保险杜绝 Claudian 内部任何残留的旧模型/旧 Provider 回退。
-    let tab: ClaudianTab;
+    let tab: ClaudianTab | null;
     if (conversationId) {
       tab = await tabManager.createTab(conversationId, undefined, { activate: false });
     } else {
@@ -1866,7 +1867,7 @@ export default class WeChatBridgePlugin extends Plugin {
       const targetModel = this.resolveDefaultModelForProvider(targetProvider, settings);
       tab = await tabManager.createTab(undefined, undefined, targetModel ? { draftModel: targetModel, activate: false } : { activate: false });
     }
-    if (!tab) throw new Error(this.t('tabLimitReached', this.getLangSafe()));
+    if (!tab) throw new Error(this.t('tabCreateFailed', this.getLangSafe()));
     if (!conversationId) this.lastBlankTabId = tab.id;
     this.installInteractiveHooks(tab);
     return tab;
